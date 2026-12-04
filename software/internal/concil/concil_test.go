@@ -1,11 +1,14 @@
 package concil
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"log"
 	"os"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -301,5 +304,106 @@ func TestPoll_UniqueAmountFallback(t *testing.T) {
 	}
 	if s.Matched != 1 {
 		t.Fatalf("en fallback por monto único debía casar sin nombre, got %+v", s)
+	}
+}
+
+// perSenderMailer simula un buzón donde cada remitente tiene sus propios correos
+// y registra a quiénes se les preguntó. A diferencia de fakeMailer, SÍ distingue
+// el remitente, que es justo lo que falló en producción (solo se miraba el primero).
+type perSenderMailer struct {
+	byFrom map[string][]imapmail.RawMessage
+	asked  []string
+	seen   []imap.UID
+}
+
+func (f *perSenderMailer) FetchUnseenFrom(from string) ([]imapmail.RawMessage, error) {
+	f.asked = append(f.asked, from)
+	return f.byFrom[from], nil
+}
+func (f *perSenderMailer) MarkSeen(uids ...imap.UID) error {
+	f.seen = append(f.seen, uids...)
+	return nil
+}
+
+// rawEmailAyN arma el correo en el formato nuevo (remitente @ayn, sin "movimientos"
+// delante de la máquina), con el pagador anonimizado.
+func rawEmailAyN(msgID string) []byte {
+	return []byte("From: Alertas y Notificaciones <alertasynotificaciones@ayn.notificacionesbancolombia.com>\r\n" +
+		"To: grabibot@gmail.com\r\n" +
+		"Message-ID: <" + msgID + ">\r\n" +
+		"Date: Thu, 16 Jul 2026 07:47:25 +0000\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"\r\n" +
+		"Bancolombia: GRABI M001, recibiste un pago de Nombre Apellido por $4,500.00 en tu cuenta *5322 " +
+		"conectado a la llave 0092699654 el 16/07/2026 a las 02:47. Dudas al 018000912345.\r\n")
+}
+
+func TestNew_BuscaTodaLaAllowlist(t *testing.T) {
+	svc := New(nil, &perSenderMailer{}, &fakeEmitter{}, discardLogger(), false)
+	if !reflect.DeepEqual(svc.senders, bankmail.Allowlist) {
+		t.Fatalf("senders = %v, quería toda la allowlist %v", svc.senders, bankmail.Allowlist)
+	}
+	if len(svc.senders) < 2 {
+		t.Errorf("la allowlist debe tener al menos el remitente nuevo y el viejo, tiene %v", svc.senders)
+	}
+	// Es una copia: tocar la del servicio no debe alterar la allowlist global.
+	svc.senders[0] = "otro@x.test"
+	if bankmail.Allowlist[0] == "otro@x.test" {
+		t.Error("senders comparte memoria con bankmail.Allowlist")
+	}
+}
+
+func TestLogStart_ListaTodosLosRemitentes(t *testing.T) {
+	var buf bytes.Buffer
+	svc := New(nil, &perSenderMailer{}, &fakeEmitter{}, log.New(&buf, "", 0), false)
+	svc.logStart(30 * time.Second)
+	out := buf.String()
+	for _, a := range bankmail.Allowlist {
+		if !strings.Contains(out, a) {
+			t.Errorf("el log de arranque no menciona %q: %s", a, out)
+		}
+	}
+}
+
+// Regresión de producción (2026-12-03): el pago llega solo desde el remitente
+// nuevo y en el formato nuevo; debe conciliarse y no repetirse (idempotencia).
+func TestPoll_RemitenteNuevoAyN(t *testing.T) {
+	st, at := setupStore(t)
+	ctx := context.Background()
+	newPendingOrder(t, st, "ord_ayn", 4500, at, "Nombre Apellido")
+
+	mailer := &perSenderMailer{byFrom: map[string][]imapmail.RawMessage{
+		"alertasynotificaciones@ayn.notificacionesbancolombia.com": {{UID: 5, Raw: rawEmailAyN("mov-ayn@bank")}},
+	}}
+	em := &fakeEmitter{}
+	svc := New(st, mailer, em, discardLogger(), false)
+	svc.now = func() time.Time { return time.Unix(at+30, 0) }
+
+	s1, err := svc.PollOnce(ctx)
+	if err != nil {
+		t.Fatalf("PollOnce: %v", err)
+	}
+	if s1.Fetched != 1 || s1.Matched != 1 || s1.ParseFailed != 0 || s1.Discarded != 0 {
+		t.Fatalf("esperaba 1 correo casado, obtuve %+v", s1)
+	}
+	if len(mailer.asked) != len(bankmail.Allowlist) {
+		t.Errorf("consultó %v, debía consultar toda la allowlist", mailer.asked)
+	}
+	o, err := st.GetOrder(ctx, "ord_ayn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Status != "paid" || o.BankMessageID != "mov-ayn@bank" {
+		t.Errorf("orden = estado %q msgid %q, quería paid / mov-ayn@bank", o.Status, o.BankMessageID)
+	}
+
+	// El mismo correo otra vez (p. ej. \Seen no se aplicó): idempotente.
+	s2, err := svc.PollOnce(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.Skipped != 1 || s2.Matched != 0 || em.calls != 1 {
+		t.Errorf("segundo poll debía saltar por idempotencia: %+v, firmas=%d", s2, em.calls)
 	}
 }

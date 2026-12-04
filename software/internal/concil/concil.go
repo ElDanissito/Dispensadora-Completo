@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -48,14 +49,14 @@ type Service struct {
 	st           *store.Store
 	mailer       Mailer
 	emitter      Emitter
-	sender       string
+	senders      []string // remitentes a buscar por IMAP: toda la allowlist
 	log          *log.Logger
 	now          func() time.Time
 	uniqueAmount bool // true = fallback legado por monto único; false = match por nombre (ADR-018)
 }
 
-// New construye el servicio. `sender` es el remitente oficial a buscar (allowlist,
-// spec §7.1). uniqueAmount elige el mecanismo: false (por defecto, ADR-018) casa
+// New construye el servicio. Busca correos de TODOS los remitentes de
+// bankmail.Allowlist (spec §7.1), no solo del primero. uniqueAmount elige el mecanismo: false (por defecto, ADR-018) casa
 // por (máquina + monto exacto + ventana + nombre del pagador); true usa el fallback
 // legado por monto único. Si logger es nil se usa el estándar.
 func New(st *store.Store, mailer Mailer, emitter Emitter, logger *log.Logger, uniqueAmount bool) *Service {
@@ -66,7 +67,7 @@ func New(st *store.Store, mailer Mailer, emitter Emitter, logger *log.Logger, un
 		st:           st,
 		mailer:       mailer,
 		emitter:      emitter,
-		sender:       bankmail.Allowlist[0],
+		senders:      append([]string(nil), bankmail.Allowlist...),
 		log:          logger,
 		now:          time.Now,
 		uniqueAmount: uniqueAmount,
@@ -90,7 +91,7 @@ type Stats struct {
 // `interval`. Los errores de un ciclo se registran y NO detienen el bucle (un fallo
 // transitorio de red no debe tumbar el servicio).
 func (s *Service) Run(ctx context.Context, interval time.Duration) {
-	s.log.Printf("conciliación: iniciada (poll cada %s, remitente %s)", interval, s.sender)
+	s.logStart(interval)
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -109,8 +110,13 @@ func (s *Service) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
+// logStart anuncia el arranque del bucle con TODOS los remitentes que se buscan.
+func (s *Service) logStart(interval time.Duration) {
+	s.log.Printf("conciliación: iniciada (poll cada %s, remitentes [%s])", interval, strings.Join(s.senders, ", "))
+}
+
 // PollOnce ejecuta un ciclo: barrido de expiración + lectura y conciliación de los
-// correos NO leídos del remitente. Sigue el pseudocódigo de la spec §5.
+// correos NO leídos de los remitentes de la allowlist. Sigue el pseudocódigo de la spec §5.
 func (s *Service) PollOnce(ctx context.Context) (Stats, error) {
 	var st Stats
 
@@ -121,7 +127,7 @@ func (s *Service) PollOnce(ctx context.Context) (Stats, error) {
 		st.Expired = n
 	}
 
-	msgs, err := s.mailer.FetchUnseenFrom(s.sender)
+	msgs, err := imapmail.FetchUnseenFromAny(s.mailer, s.senders)
 	if err != nil {
 		return st, err
 	}
