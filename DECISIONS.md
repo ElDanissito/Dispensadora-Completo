@@ -584,6 +584,23 @@ Hoy varias cosas de la máquina no se pueden editar tras crearla o dependen del 
 - **Verificado:** login IMAP a grabibot OK; parseo del correo real de Bancolombia (todos los campos); tests de matching/idempotencia/huérfano/allowlist y flujo web pago→QR.
 - **Pendiente:** valor de la llave Bre-B por máquina en `.env` (`GRABI_BREB_KEY_M001`) para mostrarlo en la pantalla de pago (hoy cae al nombre del punto de venta "GRABI M001"); panel de movimientos/huérfanos; deploy con TLS.
 
+### Addendum (2026-12-03) · Conciliación caída: Bancolombia cambió el remitente y el texto del correo (ADR-015/018)
+- **Síntoma (confirmado en producción, 2026-12-03):** el pago llegó a la bandeja de grabibot pero el servidor registraba "0 correos" y ninguna orden se conciliaba.
+- **Causa: tres fallos encadenados.**
+  1. **Allowlist desactualizada:** Bancolombia ahora envía desde `alertasynotificaciones@ayn.notificacionesbancolombia.com` y `bankmail.Allowlist` solo tenía el remitente `@an.`.
+  2. **Búsqueda IMAP de un solo remitente:** `concil.New` fijaba `sender: bankmail.Allowlist[0]`, así que aunque se agregara el remitente nuevo a la lista, el SEARCH nunca lo habría pedido. Esto explica los "0 correos".
+  3. **Parser atado al texto viejo:** `reMachine` exigía `movimientos Bancolombia: GRABI M001`. El correo nuevo dice `Bancolombia: GRABI M001, recibiste un pago de ...` (sin "¡Listo! Todo salió bien con tus movimientos"). Arreglando solo 1 y 2, todos los pagos habrían caído en `PARSE_FALLIDO`. Se detectó al probar el parser con el cuerpo real del correo nuevo.
+- **Arreglo (rama `fix/remitente-bancolombia-ayn`):**
+  - `bankmail.Allowlist` = **dos direcciones exactas**, `@ayn.` (nueva) y `@an.` (se conserva por si el banco alterna). **Sin comodines de dominio ni de subdominio** (spec §7.1); el test rechaza variantes como otro usuario del mismo dominio, otro subdominio o un dominio que solo contenga el oficial.
+  - Nuevo `imapmail.FetchUnseenFromAny`: una búsqueda por remitente, deduplicada por UID, sin resultados parciales si una falla. La conciliación (`concil.PollOnce`) y `dsp concil-login -list` la usan sobre **toda** la allowlist.
+  - `reMachine` se ancla en `Bancolombia:` y no en `movimientos Bancolombia:`; casa con el formato viejo y con el nuevo. El resto de regex no cambió.
+  - El log de arranque lista **todos** los remitentes: `conciliación: iniciada (poll cada ..., remitentes [a, b])`. Sirve para comprobar en producción qué se está buscando.
+- **Seguridad:** el SEARCH de IMAP por `From` es de subcadena, pero el filtro duro sigue siendo `InAllowlist` sobre la dirección ya parseada y comparada exacta: un correo cuyo `From` solo contenga una dirección oficial se descarta (`discarded`). La idempotencia por `Message-ID` no cambia: aunque un correo apareciera en dos búsquedas, se concilia una sola vez.
+- **Contrato del token y firmware:** **no se tocan.**
+- **Verificado:** `go test ./...` con tests nuevos (allowlist exacta, búsqueda en todos los remitentes, deduplicación, log de arranque, parser con el cuerpo real anonimizado, y regresión de conciliación con el remitente nuevo más idempotencia). Los tests de `concil` requieren Postgres (`TEST_DATABASE_URL`) y se corrieron contra uno temporal.
+- **Al desplegar:** los correos del remitente nuevo que ya están sin leer en la bandeja se procesarán en el primer ciclo. Los que ya no tengan una orden dentro de su ventana quedarán como `PAGO_HUERFANO` para revisión manual (por ejemplo los de pruebas anteriores). Pendiente: publicar la rama y validar con un pago real.
+- **Doc por actualizar:** [`negocio/muestra-correo-conciliacion.md`](./negocio/muestra-correo-conciliacion.md) sigue describiendo el formato y el remitente viejos.
+
 ## ADR-014 · Bre-B: una llave por máquina en el piloto; atribución por referencia al escalar
 - **Fecha:** 2026-07-14
 - **Decisión:** En el piloto, **cada máquina tiene su propia llave Bre-B**. Nombre del punto de venta = **marca + machine_id** → formato **`GRABI M001`**. La llave de M001 ya fue registrada (Bancolombia).
