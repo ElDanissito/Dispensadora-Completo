@@ -74,7 +74,10 @@ type Movement struct {
 // (muestra §Campos a extraer). El banco parte palabras con guiones de
 // quoted-printable, por eso se decodifica QP y se colapsan espacios ANTES.
 var (
-	reMachine = regexp.MustCompile(`movimientos Bancolombia:\s*(GRABI\s+M\d+)`)
+	// Se ancla en "Bancolombia:" y no en "movimientos Bancolombia:": desde el
+	// remitente @ayn (2026-12-03) el correo ya no trae el "Todo salió bien con tus
+	// movimientos" delante. Esta forma casa con el texto viejo y con el nuevo.
+	reMachine = regexp.MustCompile(`Bancolombia:\s*(GRABI\s+M\d+)`)
 	reMid     = regexp.MustCompile(`M\d+`)
 	rePayer   = regexp.MustCompile(`recibiste\s+un\s+pago\s+de\s+(.+?)\s+por\s+\$`)
 	reAmount  = regexp.MustCompile(`por\s+\$\s*([\d.,]+)`)
