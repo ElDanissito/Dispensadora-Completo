@@ -98,6 +98,22 @@ func TestInAllowlist(t *testing.T) {
 	if !InAllowlist("alertasynotificaciones@an.notificacionesbancolombia.com") {
 		t.Error("el remitente oficial debería estar en la allowlist")
 	}
+	if !InAllowlist("alertasynotificaciones@ayn.notificacionesbancolombia.com") {
+		t.Error("el remitente nuevo (subdominio ayn) debería estar en la allowlist")
+	}
+	// Solo direcciones exactas: ni otro usuario del mismo dominio, ni otro
+	// subdominio, ni un dominio que solo CONTENGA el oficial (spec §7.1).
+	for _, falso := range []string{
+		"otro@ayn.notificacionesbancolombia.com",
+		"alertasynotificaciones@x.notificacionesbancolombia.com",
+		"alertasynotificaciones@notificacionesbancolombia.com",
+		"alertasynotificaciones@ayn.notificacionesbancolombia.com.evil.com",
+		"alertasynotificaciones@evil.ayn.notificacionesbancolombia.com",
+	} {
+		if InAllowlist(falso) {
+			t.Errorf("%q no debe pasar la allowlist (solo direcciones exactas)", falso)
+		}
+	}
 	if InAllowlist("phishing@bre-b-fake.com") {
 		t.Error("un remitente desconocido no debe pasar la allowlist")
 	}

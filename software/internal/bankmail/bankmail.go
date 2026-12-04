@@ -33,7 +33,12 @@ var Bogota = time.FixedZone("COT", -5*3600)
 
 // Allowlist es el conjunto estricto de remitentes que pueden disparar lógica de
 // pago (spec §7.1). Cualquier otro correo se descarta. Se compara en minúsculas.
+//
+// Solo direcciones EXACTAS: nada de comodines de dominio ni de subdominio. Desde
+// 2026-12-03 Bancolombia envía desde el subdominio "ayn"; el "an" anterior se
+// conserva por si el banco alterna entre los dos (ADR-015, addendum 2026-12-03).
 var Allowlist = []string{
+	"alertasynotificaciones@ayn.notificacionesbancolombia.com",
 	"alertasynotificaciones@an.notificacionesbancolombia.com",
 }
 
