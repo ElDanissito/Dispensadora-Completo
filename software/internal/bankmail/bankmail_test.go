@@ -43,6 +43,65 @@ func TestParseText_Muestra(t *testing.T) {
 	}
 }
 
+// textoAyN es el cuerpo del correo que Bancolombia envía desde el remitente
+// @ayn (visto en producción el 2026-12-03), con el pagador anonimizado. Ya no
+// trae el "¡Listo! Todo salió bien con tus movimientos" delante de la máquina.
+const textoAyN = `Bancolombia: GRABI M001, recibiste un pago de NOMBRE DE PRUEBA por $4,500.00 en tu cuenta *5322 conectado a la llave 0092699654 el 03/12/2026 a las 18:45. Con llaves esde una y gratis. Dudas al 018000912345.`
+
+func TestParseText_FormatoAyN(t *testing.T) {
+	mv, err := ParseText(textoAyN)
+	if err != nil {
+		t.Fatalf("ParseText devolvió error: %v", err)
+	}
+	if mv.MachineID != "M001" {
+		t.Errorf("MachineID = %q, quería M001", mv.MachineID)
+	}
+	if mv.MachineRaw != "GRABI M001" {
+		t.Errorf("MachineRaw = %q, quería %q", mv.MachineRaw, "GRABI M001")
+	}
+	if mv.AmountCOP != 4500 {
+		t.Errorf("AmountCOP = %d, quería 4500", mv.AmountCOP)
+	}
+	if mv.Payer != "NOMBRE DE PRUEBA" {
+		t.Errorf("Payer = %q, quería %q", mv.Payer, "NOMBRE DE PRUEBA")
+	}
+	if mv.Account != "*5322" {
+		t.Errorf("Account = %q, quería *5322", mv.Account)
+	}
+	if mv.BreBKey != "0092699654" {
+		t.Errorf("BreBKey = %q, quería 0092699654", mv.BreBKey)
+	}
+	if mv.DateRaw != "03/12/2026" || mv.TimeRaw != "18:45" {
+		t.Errorf("fecha/hora crudas = %q %q, quería 03/12/2026 18:45", mv.DateRaw, mv.TimeRaw)
+	}
+	want := time.Date(2026, 12, 3, 18, 45, 0, 0, Bogota)
+	if !mv.OccurredAt.Equal(want) {
+		t.Errorf("OccurredAt = %v, quería %v", mv.OccurredAt, want)
+	}
+}
+
+// TestParseEmail_FormatoAyN recorre el camino completo (cabeceras + MIME + QP)
+// con el remitente nuevo: debe pasar la allowlist y parsear el cuerpo.
+func TestParseEmail_FormatoAyN(t *testing.T) {
+	raw := []byte("From: Alertas y Notificaciones <alertasynotificaciones@ayn.notificacionesbancolombia.com>\r\n" +
+		"To: grabibot@gmail.com\r\n" +
+		"Message-ID: <fixture-ayn-0001@ayn.notificacionesbancolombia.com>\r\n" +
+		"Date: Thu, 03 Dec 2026 23:45:30 +0000\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"\r\n" + textoAyN + "\r\n")
+	meta, mv, err := ParseEmail(raw)
+	if err != nil {
+		t.Fatalf("ParseEmail devolvió error: %v", err)
+	}
+	if !InAllowlist(meta.FromAddr) {
+		t.Errorf("FromAddr %q debería estar en la allowlist", meta.FromAddr)
+	}
+	if mv.MachineID != "M001" || mv.AmountCOP != 4500 {
+		t.Errorf("movimiento inesperado: máquina=%q monto=%d", mv.MachineID, mv.AmountCOP)
+	}
+}
+
 func TestParseEmail_MuestraEML(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "muestra.eml"))
 	if err != nil {
@@ -97,6 +156,22 @@ func TestNormalizeAmount(t *testing.T) {
 func TestInAllowlist(t *testing.T) {
 	if !InAllowlist("alertasynotificaciones@an.notificacionesbancolombia.com") {
 		t.Error("el remitente oficial debería estar en la allowlist")
+	}
+	if !InAllowlist("alertasynotificaciones@ayn.notificacionesbancolombia.com") {
+		t.Error("el remitente nuevo (subdominio ayn) debería estar en la allowlist")
+	}
+	// Solo direcciones exactas: ni otro usuario del mismo dominio, ni otro
+	// subdominio, ni un dominio que solo CONTENGA el oficial (spec §7.1).
+	for _, falso := range []string{
+		"otro@ayn.notificacionesbancolombia.com",
+		"alertasynotificaciones@x.notificacionesbancolombia.com",
+		"alertasynotificaciones@notificacionesbancolombia.com",
+		"alertasynotificaciones@ayn.notificacionesbancolombia.com.evil.com",
+		"alertasynotificaciones@evil.ayn.notificacionesbancolombia.com",
+	} {
+		if InAllowlist(falso) {
+			t.Errorf("%q no debe pasar la allowlist (solo direcciones exactas)", falso)
+		}
 	}
 	if InAllowlist("phishing@bre-b-fake.com") {
 		t.Error("un remitente desconocido no debe pasar la allowlist")

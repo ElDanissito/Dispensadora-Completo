@@ -121,3 +121,35 @@ func (cl *Client) MarkSeen(uids ...imap.UID) error {
 	}
 	return nil
 }
+
+// UnseenFetcher es lo mínimo que necesita FetchUnseenFromAny. Lo satisface
+// *Client y cualquier envoltorio con reconexión (concil.Mailer).
+type UnseenFetcher interface {
+	FetchUnseenFrom(from string) ([]RawMessage, error)
+}
+
+// FetchUnseenFromAny trae los correos NO leídos de TODOS los remitentes dados
+// (una búsqueda por remitente). Quita duplicados por UID, de modo que un mismo
+// correo nunca se devuelva dos veces aunque coincida con más de un remitente.
+// La idempotencia fuerte sigue siendo el Message-ID en la base (spec §7.2).
+//
+// Si la búsqueda de un remitente falla, devuelve el error sin resultados
+// parciales: el llamador reintenta todo el ciclo y nada se marca \Seen a medias.
+func FetchUnseenFromAny(f UnseenFetcher, senders []string) ([]RawMessage, error) {
+	var out []RawMessage
+	seen := make(map[imap.UID]struct{})
+	for _, from := range senders {
+		msgs, err := f.FetchUnseenFrom(from)
+		if err != nil {
+			return nil, fmt.Errorf("remitente %s: %w", from, err)
+		}
+		for _, m := range msgs {
+			if _, dup := seen[m.UID]; dup {
+				continue
+			}
+			seen[m.UID] = struct{}{}
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}

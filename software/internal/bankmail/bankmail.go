@@ -33,7 +33,12 @@ var Bogota = time.FixedZone("COT", -5*3600)
 
 // Allowlist es el conjunto estricto de remitentes que pueden disparar lógica de
 // pago (spec §7.1). Cualquier otro correo se descarta. Se compara en minúsculas.
+//
+// Solo direcciones EXACTAS: nada de comodines de dominio ni de subdominio. Desde
+// 2026-12-03 Bancolombia envía desde el subdominio "ayn"; el "an" anterior se
+// conserva por si el banco alterna entre los dos (ADR-015, addendum 2026-12-03).
 var Allowlist = []string{
+	"alertasynotificaciones@ayn.notificacionesbancolombia.com",
 	"alertasynotificaciones@an.notificacionesbancolombia.com",
 }
 
@@ -69,7 +74,10 @@ type Movement struct {
 // (muestra §Campos a extraer). El banco parte palabras con guiones de
 // quoted-printable, por eso se decodifica QP y se colapsan espacios ANTES.
 var (
-	reMachine = regexp.MustCompile(`movimientos Bancolombia:\s*(GRABI\s+M\d+)`)
+	// Se ancla en "Bancolombia:" y no en "movimientos Bancolombia:": desde el
+	// remitente @ayn (2026-12-03) el correo ya no trae el "Todo salió bien con tus
+	// movimientos" delante. Esta forma casa con el texto viejo y con el nuevo.
+	reMachine = regexp.MustCompile(`Bancolombia:\s*(GRABI\s+M\d+)`)
 	reMid     = regexp.MustCompile(`M\d+`)
 	rePayer   = regexp.MustCompile(`recibiste\s+un\s+pago\s+de\s+(.+?)\s+por\s+\$`)
 	reAmount  = regexp.MustCompile(`por\s+\$\s*([\d.,]+)`)

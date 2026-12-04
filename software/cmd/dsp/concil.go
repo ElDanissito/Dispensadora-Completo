@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"dispensadoras/software/internal/bankmail"
 	"dispensadoras/software/internal/config"
@@ -49,11 +50,11 @@ func cmdConcilParse(args []string) error {
 
 // cmdConcilLogin conecta al buzón de conciliación (grabibot) con las credenciales
 // del .env, hace login, selecciona INBOX y (opcional) lista los correos NO leídos
-// del remitente oficial. Primera prueba del canal (spec: login IMAP OK).
+// de los remitentes oficiales. Primera prueba del canal (spec: login IMAP OK).
 func cmdConcilLogin(args []string) error {
 	fs := newFlags("concil-login")
 	envPath := fs.String("env", ".env", "ruta del archivo .env con GRABI_IMAP_*")
-	list := fs.Bool("list", false, "además, lista los correos NO leídos del remitente oficial")
+	list := fs.Bool("list", false, "además, lista los correos NO leídos de los remitentes oficiales")
 	fs.Parse(args)
 
 	if _, err := config.LoadDotEnv(*envPath); err != nil {
@@ -78,12 +79,11 @@ func cmdConcilLogin(args []string) error {
 	fmt.Printf("Login OK. INBOX tiene %d mensajes.\n", n)
 
 	if *list {
-		sender := bankmail.Allowlist[0]
-		msgs, err := cl.FetchUnseenFrom(sender)
+		msgs, err := imapmail.FetchUnseenFromAny(cl, bankmail.Allowlist)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Correos NO leídos de %s: %d\n", sender, len(msgs))
+		fmt.Printf("Correos NO leídos de [%s]: %d\n", strings.Join(bankmail.Allowlist, ", "), len(msgs))
 		for _, m := range msgs {
 			meta, mv, perr := bankmail.ParseEmail(m.Raw)
 			if perr != nil || mv == nil {
